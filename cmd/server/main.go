@@ -8,11 +8,15 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/joho/godotenv"
-	"github.com/mytheresa/go-hiring-challenge/app/catalog"
-	"github.com/mytheresa/go-hiring-challenge/app/database"
-	"github.com/mytheresa/go-hiring-challenge/models"
+	cacheadp "github.com/mytheresa/go-hiring-challenge/internal/catalog/adapters/cache"
+	dbadp "github.com/mytheresa/go-hiring-challenge/internal/catalog/adapters/db"
+	httpadp "github.com/mytheresa/go-hiring-challenge/internal/catalog/adapters/http"
+	catalogapp "github.com/mytheresa/go-hiring-challenge/internal/catalog/app"
+	platcache "github.com/mytheresa/go-hiring-challenge/internal/platform/cache"
+	database "github.com/mytheresa/go-hiring-challenge/internal/platform/database"
 )
 
 func main() {
@@ -34,13 +38,40 @@ func main() {
 	)
 	defer close()
 
-	// Initialize handlers
-	prodRepo := models.NewProductsRepository(db)
-	cat := catalog.NewCatalogHandler(prodRepo)
+	// Initialize cache (in-memory). Can be swapped by a Redis implementation without touching use cases/handlers.
+	var c platcache.Cache = platcache.NewMemory()
+	cacheTTL := 5 * time.Minute
+
+	// Wire adapters and use cases
+	// Base repositories (DB)
+	baseProdRepo := dbadp.NewGormProductRepository(db)
+	baseCatRepo := dbadp.NewGormCategoryRepository(db)
+
+	// Cached repositories for reads
+	prodRepo := cacheadp.NewCachedProductRepository(baseProdRepo, c, cacheTTL)
+	catReadRepo := cacheadp.NewCachedCategoryRepository(baseCatRepo, c, cacheTTL)
+
+	// UoW for writes
+	uow := dbadp.NewGormUnitOfWork(db)
+
+	// Use cases
+	listUC := catalogapp.NewListCatalogUseCase(prodRepo)
+	detailsUC := catalogapp.NewGetProductDetailsUseCase(prodRepo)
+	catListUC := catalogapp.NewListCategoriesUseCase(catReadRepo)
+	catCreateUC := catalogapp.NewCreateCategoryUseCase(catReadRepo, uow)
+
+	// Handlers
+	catalogHandler := httpadp.NewCatalogHandler(listUC)
+	productDetailsHandler := httpadp.NewProductDetailsHandler(detailsUC)
+	categoriesListHandler := httpadp.NewCategoriesListHandler(catListUC)
+	categoriesCreateHandler := httpadp.NewCategoriesCreateHandler(catCreateUC)
 
 	// Set up routing
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /catalog", cat.HandleGet)
+	mux.Handle("GET /catalog", catalogHandler)
+	mux.Handle("GET /catalog/{code}", productDetailsHandler)
+	mux.Handle("GET /categories", categoriesListHandler)
+	mux.Handle("POST /categories", categoriesCreateHandler)
 
 	// Set up the HTTP server
 	srv := &http.Server{

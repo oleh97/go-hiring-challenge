@@ -7,7 +7,11 @@ seed ::
 run ::
 	@go run cmd/server/main.go
 
+mocks ::
+	@go generate ./...
+
 test ::
+	@go generate ./...
 	@go test -v -count=1 -race ./... -coverprofile=coverage.out -covermode=atomic
 
 docker-up ::
